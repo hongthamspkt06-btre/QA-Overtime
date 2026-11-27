@@ -1373,7 +1373,7 @@ async function applyDelta(action, payload){
     console.error('Save error', e);
     if(requestedKey === storageDateKey()){
       state.formError = (e.message === 'DUPLICATE_OT')
-        ? 'Đã có nhập rồi (trùng / chồng giờ, hoặc có khoảng trống giữa các ca cùng buổi trong ngày này).'
+        ? dupMsg_(payload.row)
         : 'Could not save: ' + e.message + ' (check your internet connection or the backend URL setup)';
     }
   }
@@ -1388,6 +1388,12 @@ async function applyDelta(action, payload){
    1) Trung / chong lan khoang gio (vd 16:30-18:00 roi lai nhap 16:30-18:00 hoac 16:30-20:00) -> chan.
    2) Hai khoang cung buoi (sang-sang hoac chieu-chieu; chieu = From >= 15:00) ma co khoang trong o giua (vd 16:30-18:00 va 19:00-20:00) -> chan.
    3) Khac buoi (vd 5:00-7:00 va 16:30-18:00) -> cho phep. Hai khoang chieu lien nhau khong ho (18:00-20:00 sau 16:30-18:00) -> cho phep. */
+/* Thong bao trung: hien Emp ID + Full Name o dau de de kiem tra. */
+function dupMsg_(c){
+  const id = ((c && c.idCode) || '').trim(), name = ((c && c.fullName) || '').trim();
+  const who = [id, name].filter(Boolean).join(' - ');
+  return (who ? who + ': ' : '') + 'Đã có nhập rồi (trùng / chồng giờ / khoảng hở giữa các ca cùng buổi trong ngày).';
+}
 function otToMin_(t){
   const m = /^(\d{1,2}):(\d{2})$/.exec((t||'').toString().trim());
   return m ? parseInt(m[1],10)*60 + parseInt(m[2],10) : null;
@@ -1417,10 +1423,13 @@ async function addRow(){
   // truong hop bam nhieu lan lien tuc vi tuong lan bam truoc chua an.
   if(state.addingRow) return;
   state.formError = '';
-  if(!state.form.fullName.trim()){ state.formError = 'Please select an Emp ID or enter a Full Name.'; render(); return; }
+  if(!state.form.idCode.trim() || !state.form.fullName.trim()){
+    state.formError = 'Bắt buộc phải có đầy đủ Emp ID và Full Name mới được add.';
+    render(); return;
+  }
   // Chan nhap trung: cung ngay + cung tab (Staff/Worker) + cung Emp ID + cung gio From-To da co roi thi khong cho add lan 2.
   if(isDuplicateOtRow(state.data.rows || [], state.form)){
-    state.formError = 'Đã có nhập rồi (trùng / chồng giờ, hoặc có khoảng trống giữa các ca cùng buổi trong ngày này).';
+    state.formError = dupMsg_(state.form);
     render();
     return;
   }
