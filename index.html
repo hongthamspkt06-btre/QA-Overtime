@@ -1274,6 +1274,10 @@ async function apiDelta(date, action, payload){
           // Chot an toan phia client (tuong duong ben code.gs): bo qua neu
           // trung id (retry/bam 2 lan) thay vi them dong trung lap.
           if(!data.rows.some(r => r.id === payload.row.id)){
+            // Chan trung tren server (truong hop 2 thiet bi nhap cung luc)
+            if(isDuplicateOtRow(data.rows, payload.row)){
+              throw new Error('DUPLICATE_OT');
+            }
             data.rows = data.rows.concat([payload.row]);
           }
           break;
@@ -1368,7 +1372,9 @@ async function applyDelta(action, payload){
   }catch(e){
     console.error('Save error', e);
     if(requestedKey === storageDateKey()){
-      state.formError = 'Could not save: ' + e.message + ' (check your internet connection or the backend URL setup)';
+      state.formError = (e.message === 'DUPLICATE_OT')
+        ? 'Đã có nhập rồi (trùng / chồng giờ, hoặc có khoảng trống giữa các ca cùng buổi trong ngày này).'
+        : 'Could not save: ' + e.message + ' (check your internet connection or the backend URL setup)';
     }
   }
   state.pendingMutations = Math.max(0, state.pendingMutations - 1);
@@ -1378,6 +1384,33 @@ async function applyDelta(action, payload){
   return ok;
 }
 
+/* Quy tac chan nhap OT cho cung 1 nguoi (Emp ID; neu khong co ID thi so theo Full Name) trong cung 1 ngay + cung tab:
+   1) Trung / chong lan khoang gio (vd 16:30-18:00 roi lai nhap 16:30-18:00 hoac 16:30-20:00) -> chan.
+   2) Hai khoang cung buoi (sang-sang hoac chieu-chieu; chieu = From >= 15:00) ma co khoang trong o giua (vd 16:30-18:00 va 19:00-20:00) -> chan.
+   3) Khac buoi (vd 5:00-7:00 va 16:30-18:00) -> cho phep. Hai khoang chieu lien nhau khong ho (18:00-20:00 sau 16:30-18:00) -> cho phep. */
+function otToMin_(t){
+  const m = /^(\d{1,2}):(\d{2})$/.exec((t||'').toString().trim());
+  return m ? parseInt(m[1],10)*60 + parseInt(m[2],10) : null;
+}
+function isDuplicateOtRow(rows, cand){
+  const norm = v => (v||'').toString().trim().toLowerCase();
+  const cid = norm(cand.idCode), cname = norm(cand.fullName);
+  const cF = otToMin_(cand.otFrom), cT = otToMin_(cand.otTo);
+  const AFTERNOON = 15*60;
+  return (rows || []).some(r => {
+    const rid = norm(r.idCode);
+    const samePerson = (cid || rid) ? (cid === rid) : (cname === norm(r.fullName));
+    if(!samePerson) return false;
+    const rF = otToMin_(r.otFrom), rT = otToMin_(r.otTo);
+    if(cF === null || cT === null || rF === null || rT === null){
+      return norm(r.otFrom) === norm(cand.otFrom) && norm(r.otTo) === norm(cand.otTo);
+    }
+    if(cF < rT && rF < cT) return true; // trung hoac chong lan gio
+    if(((cF >= AFTERNOON) === (rF >= AFTERNOON)) && (cT < rF || rT < cF)) return true; // cung buoi (sang-sang hoac chieu-chieu) ma co khoang trong
+    return false;
+  });
+}
+
 async function addRow(){
   // Guard #1: neu 1 request addRow truoc do van dang bay (chua xong), bo
   // qua het cac lan goi them - chan double-tap/double-click tren tablet va
@@ -1385,6 +1418,12 @@ async function addRow(){
   if(state.addingRow) return;
   state.formError = '';
   if(!state.form.fullName.trim()){ state.formError = 'Please select an Emp ID or enter a Full Name.'; render(); return; }
+  // Chan nhap trung: cung ngay + cung tab (Staff/Worker) + cung Emp ID + cung gio From-To da co roi thi khong cho add lan 2.
+  if(isDuplicateOtRow(state.data.rows || [], state.form)){
+    state.formError = 'Đã có nhập rồi (trùng / chồng giờ, hoặc có khoảng trống giữa các ca cùng buổi trong ngày này).';
+    render();
+    return;
+  }
   const newRow = {
     id: Date.now() + '-' + Math.random().toString(36).slice(2,7),
     idCode: state.form.idCode.trim(),
