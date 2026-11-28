@@ -1275,8 +1275,9 @@ async function apiDelta(date, action, payload){
           // trung id (retry/bam 2 lan) thay vi them dong trung lap.
           if(!data.rows.some(r => r.id === payload.row.id)){
             // Chan trung tren server (truong hop 2 thiet bi nhap cung luc)
-            if(isDuplicateOtRow(data.rows, payload.row)){
-              throw new Error('DUPLICATE_OT');
+            const conflict = otConflictReason_(data.rows, payload.row);
+            if(conflict){
+              throw new Error('DUPLICATE_OT:' + conflict);
             }
             data.rows = data.rows.concat([payload.row]);
           }
@@ -1372,8 +1373,8 @@ async function applyDelta(action, payload){
   }catch(e){
     console.error('Save error', e);
     if(requestedKey === storageDateKey()){
-      state.formError = (e.message === 'DUPLICATE_OT')
-        ? dupMsg_(payload.row)
+      state.formError = (String(e.message).indexOf('DUPLICATE_OT') === 0)
+        ? dupMsg_(payload.row, String(e.message).split(':')[1])
         : 'Could not save: ' + e.message + ' (check your internet connection or the backend URL setup)';
     }
   }
@@ -1389,33 +1390,47 @@ async function applyDelta(action, payload){
    2) Hai khoang cung buoi (sang-sang hoac chieu-chieu; chieu = From >= 15:00) ma co khoang trong o giua (vd 16:30-18:00 va 19:00-20:00) -> chan.
    3) Khac buoi (vd 5:00-7:00 va 16:30-18:00) -> cho phep. Hai khoang chieu lien nhau khong ho (18:00-20:00 sau 16:30-18:00) -> cho phep. */
 /* Thong bao trung: hien Emp ID + Full Name o dau de de kiem tra. */
-function dupMsg_(c){
+function dupMsg_(c, reason){
   const id = ((c && c.idCode) || '').trim(), name = ((c && c.fullName) || '').trim();
   const who = [id, name].filter(Boolean).join(' - ');
-  return (who ? who + ': ' : '') + 'Đã có nhập rồi (trùng / chồng giờ / khoảng hở giữa các ca cùng buổi trong ngày).';
+  const body = (reason === 'afternoonStart')
+    ? 'Ca chiều lần nhập đầu tiên phải bắt đầu từ 15:00 / 15:30 / 16:00 / 16:30 (From đang nhập: ' + ((c && c.otFrom) || '').trim() + ').'
+    : 'Đã có nhập rồi (trùng / chồng giờ / khoảng hở giữa các ca cùng buổi trong ngày).';
+  return (who ? who + ': ' : '') + body;
 }
 function otToMin_(t){
   const m = /^(\d{1,2}):(\d{2})$/.exec((t||'').toString().trim());
   return m ? parseInt(m[1],10)*60 + parseInt(m[2],10) : null;
 }
-function isDuplicateOtRow(rows, cand){
+const AFTERNOON_FIRST_STARTS = ['15:00','15:30','16:00','16:30']; // gio From hop le cho lan nhap dau tien cua ca chieu
+/* Tra ve null neu hop le, hoac 'overlap' (trung/chong/ho gio) / 'afternoonStart' (ca chieu dau tien khong bat dau tu 15:00/15:30/16:30). */
+function otConflictReason_(rows, cand){
   const norm = v => (v||'').toString().trim().toLowerCase();
   const cid = norm(cand.idCode), cname = norm(cand.fullName);
   const cF = otToMin_(cand.otFrom), cT = otToMin_(cand.otTo);
   const AFTERNOON = 15*60;
-  return (rows || []).some(r => {
+  let hasAfternoon = false;
+  for(const r of (rows || [])){
     const rid = norm(r.idCode);
     const samePerson = (cid || rid) ? (cid === rid) : (cname === norm(r.fullName));
-    if(!samePerson) return false;
+    if(!samePerson) continue;
     const rF = otToMin_(r.otFrom), rT = otToMin_(r.otTo);
     if(cF === null || cT === null || rF === null || rT === null){
-      return norm(r.otFrom) === norm(cand.otFrom) && norm(r.otTo) === norm(cand.otTo);
+      if(norm(r.otFrom) === norm(cand.otFrom) && norm(r.otTo) === norm(cand.otTo)) return 'overlap';
+      continue;
     }
-    if(cF < rT && rF < cT) return true; // trung hoac chong lan gio
-    if(((cF >= AFTERNOON) === (rF >= AFTERNOON)) && (cT < rF || rT < cF)) return true; // cung buoi (sang-sang hoac chieu-chieu) ma co khoang trong
-    return false;
-  });
+    if(rF >= AFTERNOON) hasAfternoon = true;
+    if(cF < rT && rF < cT) return 'overlap'; // trung hoac chong lan gio
+    if(((cF >= AFTERNOON) === (rF >= AFTERNOON)) && (cT < rF || rT < cF)) return 'overlap'; // cung buoi ma co khoang trong
+  }
+  // Lan nhap dau tien cua ca chieu: From phai la 15:00 / 15:30 / 16:00 / 16:30
+  if(cF !== null && cF >= AFTERNOON && !hasAfternoon){
+    const ok = AFTERNOON_FIRST_STARTS.some(t => otToMin_(t) === cF);
+    if(!ok) return 'afternoonStart';
+  }
+  return null;
 }
+function isDuplicateOtRow(rows, cand){ return otConflictReason_(rows, cand) !== null; }
 
 async function addRow(){
   // Guard #1: neu 1 request addRow truoc do van dang bay (chua xong), bo
@@ -1428,8 +1443,9 @@ async function addRow(){
     render(); return;
   }
   // Chan nhap trung: cung ngay + cung tab (Staff/Worker) + cung Emp ID + cung gio From-To da co roi thi khong cho add lan 2.
-  if(isDuplicateOtRow(state.data.rows || [], state.form)){
-    state.formError = dupMsg_(state.form);
+  const conflict = otConflictReason_(state.data.rows || [], state.form);
+  if(conflict){
+    state.formError = dupMsg_(state.form, conflict);
     render();
     return;
   }
